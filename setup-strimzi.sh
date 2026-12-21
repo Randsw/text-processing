@@ -432,25 +432,48 @@ spec:
   securityprotocol:   "SSL"
   # Optional: secret holding the REST API TLS key/cert. It can be a JKS/PKCS12
   # keystore (see keystoretype below) or a standard kubernetes.io/tls PEM secret.
-  # Empty means the operator generates one signed by the Kafka cluster CA.
+  # Empty means the operator generates a per-registry JKS keystore signed by the
+  # Kafka cluster CA. Mutually exclusive with spec.certificate.
   tlssecretname:      ""
   # Keystore format of the user-provided TLS secret: JKS (default) or PKCS12.
   # Has no effect for kubernetes.io/tls (PEM) secrets or an empty tlssecretname.
   keystoretype:       "JKS"
-  # Optional: JVM heap options (defaults to -Xms512M -Xmx512M)
+  # Optional: use cert-manager to issue the REST API serving certificate instead
+  # of the operator-managed Kafka-cluster-CA certificate. Requires cert-manager
+  # and securehttp: true; mutually exclusive with tlssecretname.
+  # certificate:
+  #   issuerRef:
+  #     name: my-ca-issuer
+  #     kind: ClusterIssuer
+  #   duration: 2160h
+  #   renewBefore: 720h
+  # Optional: JVM heap options (defaults to -Xms512M -Xmx512M).
+  # Accepted forms: -Xms<size>, -Xmx<size>, or "-Xms<size> -Xmx<size>",
+  # where <size> is digits followed by k/K, m/M or g/G.
   heapopts:           "-Xms512M -Xmx512M"
-  # Name of the Kafka topic used to store schemas (must match the KafkaTopic above)
+  # Name of the Kafka topic used to store schemas (must match the KafkaTopic above).
+  # The topic is data and is never deleted with the CR. When managed by a
+  # KafkaTopic CR it must keep partitions: 1, cleanup.policy: compact and a
+  # replication factor >= kafkastoretopicreplicationfactor.
   kafkastoretopic: "registry-schemas"
-  # Replication factor for auto-created schema topics; unset keeps Confluent's default (3)
+  # Replication factor for auto-created schema topics. Must not exceed the
+  # broker count (3 here). When unset, the operator defaults to the broker count
+  # on clusters with fewer than 3 brokers and otherwise keeps Confluent's
+  # built-in default (3).
   kafkastoretopicreplicationfactor: 3
   # Kafka consumer group id used by Schema Registry (must match the KafkaUser ACL group prefix above)
   schemaregistrygroupid: "schema-registry"
-  # Whether this instance can be elected Schema Registry master
+  # Whether this instance can be elected Schema Registry master/leader
   mastereligibility: true
-  # Number of Schema Registry replicas (defaults to 1)
+  # Optional: number of Schema Registry replicas (minimum 1; defaults to 1).
+  # Omit the field to preserve manual scaling (kubectl scale/HPA); setting it
+  # makes the CR the source of truth. With securehttp: true and replicas > 1 the
+  # operator renders the per-ordinal topology (one Deployment, headless Service
+  # and TLS secret per replica, maximum 16) and tlssecretname must be empty.
   replicas: 1
   # Optional: arbitrary Confluent Schema Registry properties (dotted form).
-  # Each key becomes a SCHEMA_REGISTRY_* env variable; operator-managed keys are ignored.
+  # Each key becomes a SCHEMA_REGISTRY_* env variable; operator-managed keys
+  # (kafkastore.*, listeners, host.name, heap.opts, ssl.keystore.*, ...) are ignored.
   # configuration:
   #   kafkastore.timeout.ms: "30000"
   # Optional: managed Service tuning (type: ClusterIP|NodePort|LoadBalancer,
@@ -460,7 +483,8 @@ spec:
     annotations:
       prometheus.io/scrape: "true"
       prometheus.io/port: "8085"
-  # Optional: NetworkPolicy for Schema Registry pods
+  # Optional: NetworkPolicy for Schema Registry pods (internal Kafka listeners only;
+  # allows namespace ingress, Kafka egress and DNS on port 53)
   networkpolicy:
     enabled: false
     # allowcrossnamespaceingress: true
